@@ -1,0 +1,5 @@
+fastapi==0.115.12
+uvicorn[standard]==0.34.2
+mediapipe==0.10.33
+opencv-python==4.11.0.86
+numpy==2.2.5
