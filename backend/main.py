@@ -198,6 +198,9 @@ class ConnectionAnalyzer:
             running_mode=RunningMode.LIVE_STREAM,
             num_faces=1,
             output_face_blendshapes=True,
+            min_face_detection_confidence=0.5,
+            min_face_presence_confidence=0.5,
+            min_tracking_confidence=0.5,
             result_callback=self._on_result,
         )
         self.landmarker = FaceLandmarker.create_from_options(options)
