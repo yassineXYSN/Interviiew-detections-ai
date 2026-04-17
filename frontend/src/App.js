@@ -96,9 +96,11 @@ function drawContours(ctx, landmarks, placement) {
   ctx.rect(0, 0, placement.viewportWidth, placement.viewportHeight);
   ctx.clip();
   ctx.strokeStyle = "rgba(79, 209, 197, 0.95)";
-  ctx.lineWidth = Math.max(1.2, placement.viewportWidth / 520);
+  ctx.lineWidth = Math.max(1.8, placement.viewportWidth / 360);
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
+  ctx.shadowColor = "rgba(79, 209, 197, 0.35)";
+  ctx.shadowBlur = 10;
 
   FACE_CONTOURS.forEach((path) => {
     if (!path.every((index) => landmarks[index])) {
@@ -134,6 +136,14 @@ function drawContours(ctx, landmarks, placement) {
     );
     ctx.fill();
   });
+
+  if (landmarks[1]) {
+    const nose = projectPoint(landmarks[1], placement);
+    ctx.beginPath();
+    ctx.fillStyle = "rgba(255, 122, 89, 0.98)";
+    ctx.arc(nose.x, nose.y, Math.max(3, placement.viewportWidth / 180), 0, Math.PI * 2);
+    ctx.fill();
+  }
   ctx.restore();
 }
 
@@ -605,10 +615,12 @@ export default function App() {
         .webcam,
         .video-shell video {
           object-fit: cover;
+          z-index: 1;
         }
 
         .overlay-canvas {
           pointer-events: none;
+          z-index: 2;
         }
 
         .video-caption {
