@@ -18,6 +18,7 @@ const RECONNECT_DELAYS = [1000, 2000, 5000];
 
 const VIDEO_CONSTRAINTS = {
   facingMode: "user",
+  aspectRatio: 4 / 3,
   width: { ideal: 960 },
   height: { ideal: 720 },
 };
@@ -46,18 +47,15 @@ const FACE_CONTOURS = [
   [78, 95, 88, 178, 87, 14, 317, 402, 318, 324, 308],
 ];
 
-function clamp(value, min, max) {
-  return Math.min(max, Math.max(min, value));
-}
-
 function formatAngle(value) {
-  return typeof value === "number" ? `${value.toFixed(1)}°` : "--";
+  return typeof value === "number" ? `${value.toFixed(1)} deg` : "--";
 }
 
 function formatEmotion(value) {
   if (!value) {
     return "Neutral";
   }
+
   return value.replace("/", " / ").replace(/\b\w/g, (char) => char.toUpperCase());
 }
 
@@ -65,14 +63,40 @@ function getAttentionScore(yaw, pitch) {
   if (typeof yaw !== "number" || typeof pitch !== "number") {
     return 0;
   }
+
   const magnitude = Math.max(Math.abs(yaw), Math.abs(pitch));
   return Math.round(100 - Math.min(100, (magnitude / 30) * 100));
 }
 
-function drawContours(ctx, landmarks, width, height) {
+function getCoverPlacement(sourceWidth, sourceHeight, viewportWidth, viewportHeight) {
+  const scale = Math.max(viewportWidth / sourceWidth, viewportHeight / sourceHeight);
+  const drawWidth = sourceWidth * scale;
+  const drawHeight = sourceHeight * scale;
+
+  return {
+    viewportWidth,
+    viewportHeight,
+    drawWidth,
+    drawHeight,
+    offsetX: (viewportWidth - drawWidth) / 2,
+    offsetY: (viewportHeight - drawHeight) / 2,
+  };
+}
+
+function projectPoint(point, placement) {
+  return {
+    x: (1 - point.x) * placement.drawWidth + placement.offsetX,
+    y: point.y * placement.drawHeight + placement.offsetY,
+  };
+}
+
+function drawContours(ctx, landmarks, placement) {
   ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, placement.viewportWidth, placement.viewportHeight);
+  ctx.clip();
   ctx.strokeStyle = "rgba(79, 209, 197, 0.95)";
-  ctx.lineWidth = Math.max(1.2, width / 520);
+  ctx.lineWidth = Math.max(1.2, placement.viewportWidth / 520);
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
 
@@ -83,13 +107,11 @@ function drawContours(ctx, landmarks, width, height) {
 
     ctx.beginPath();
     path.forEach((index, pathIndex) => {
-      const point = landmarks[index];
-      const x = (1 - point.x) * width;
-      const y = point.y * height;
+      const point = projectPoint(landmarks[index], placement);
       if (pathIndex === 0) {
-        ctx.moveTo(x, y);
+        ctx.moveTo(point.x, point.y);
       } else {
-        ctx.lineTo(x, y);
+        ctx.lineTo(point.x, point.y);
       }
     });
     ctx.stroke();
@@ -100,24 +122,38 @@ function drawContours(ctx, landmarks, width, height) {
     if (index % 8 !== 0) {
       return;
     }
+
+    const projected = projectPoint(point, placement);
     ctx.beginPath();
-    ctx.arc((1 - point.x) * width, point.y * height, Math.max(1.2, width / 300), 0, Math.PI * 2);
+    ctx.arc(
+      projected.x,
+      projected.y,
+      Math.max(1.2, placement.viewportWidth / 320),
+      0,
+      Math.PI * 2,
+    );
     ctx.fill();
   });
   ctx.restore();
 }
 
-function drawPoseLine(ctx, poseLine, width, height) {
+function drawPoseLine(ctx, poseLine, placement) {
   if (!poseLine) {
     return;
   }
 
+  const from = projectPoint(poseLine.from, placement);
+  const to = projectPoint(poseLine.to, placement);
+
   ctx.save();
   ctx.beginPath();
-  ctx.moveTo((1 - poseLine.from.x) * width, poseLine.from.y * height);
-  ctx.lineTo((1 - poseLine.to.x) * width, poseLine.to.y * height);
+  ctx.rect(0, 0, placement.viewportWidth, placement.viewportHeight);
+  ctx.clip();
+  ctx.beginPath();
+  ctx.moveTo(from.x, from.y);
+  ctx.lineTo(to.x, to.y);
   ctx.strokeStyle = "rgba(255, 122, 89, 0.98)";
-  ctx.lineWidth = Math.max(2.5, width / 240);
+  ctx.lineWidth = Math.max(2.5, placement.viewportWidth / 240);
   ctx.shadowColor = "rgba(255, 122, 89, 0.45)";
   ctx.shadowBlur = 14;
   ctx.stroke();
@@ -157,6 +193,7 @@ function AttentionGauge({ score, looking }) {
 export default function App() {
   const webcamRef = useRef(null);
   const canvasRef = useRef(null);
+  const videoShellRef = useRef(null);
   const websocketRef = useRef(null);
   const reconnectTimeoutRef = useRef(null);
   const animationFrameRef = useRef(null);
@@ -170,6 +207,7 @@ export default function App() {
   const [connectionState, setConnectionState] = useState("connecting");
   const [socketMessage, setSocketMessage] = useState("Connecting to the analysis server...");
   const [cameraError, setCameraError] = useState("");
+  const [overlayVersion, setOverlayVersion] = useState(0);
 
   const attentionScore = useMemo(
     () => getAttentionScore(analysis.yaw, analysis.pitch),
@@ -274,38 +312,73 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const videoShell = videoShellRef.current;
+    if (!videoShell || typeof ResizeObserver === "undefined") {
+      return undefined;
+    }
+
+    const observer = new ResizeObserver(() => {
+      setOverlayVersion((version) => version + 1);
+    });
+
+    observer.observe(videoShell);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
     const renderOverlay = () => {
       const canvas = canvasRef.current;
       const video = webcamRef.current?.video;
-      if (!canvas || !video) {
+      const videoShell = videoShellRef.current;
+      if (!canvas || !video || !videoShell) {
         return;
       }
 
-      const width = video.videoWidth || 960;
-      const height = video.videoHeight || 720;
-      if (!width || !height) {
+      const sourceWidth = video.videoWidth || 0;
+      const sourceHeight = video.videoHeight || 0;
+      const viewportWidth = videoShell.clientWidth || 0;
+      const viewportHeight = videoShell.clientHeight || 0;
+      if (!sourceWidth || !sourceHeight || !viewportWidth || !viewportHeight) {
         return;
       }
 
-      if (canvas.width !== width || canvas.height !== height) {
-        canvas.width = width;
-        canvas.height = height;
+      const dpr = window.devicePixelRatio || 1;
+      const desiredWidth = Math.round(viewportWidth * dpr);
+      const desiredHeight = Math.round(viewportHeight * dpr);
+      if (canvas.width !== desiredWidth || canvas.height !== desiredHeight) {
+        canvas.width = desiredWidth;
+        canvas.height = desiredHeight;
       }
+
+      canvas.style.width = `${viewportWidth}px`;
+      canvas.style.height = `${viewportHeight}px`;
 
       const context = canvas.getContext("2d");
-      context.clearRect(0, 0, width, height);
+      if (!context) {
+        return;
+      }
+
+      context.setTransform(dpr, 0, 0, dpr, 0, 0);
+      context.clearRect(0, 0, viewportWidth, viewportHeight);
+
+      const placement = getCoverPlacement(
+        sourceWidth,
+        sourceHeight,
+        viewportWidth,
+        viewportHeight,
+      );
 
       if (analysis.overlay?.landmarks?.length) {
-        drawContours(context, analysis.overlay.landmarks, width, height);
+        drawContours(context, analysis.overlay.landmarks, placement);
       }
 
       if (analysis.overlay?.pose_line) {
-        drawPoseLine(context, analysis.overlay.pose_line, width, height);
+        drawPoseLine(context, analysis.overlay.pose_line, placement);
       }
     };
 
     renderOverlay();
-  }, [analysis]);
+  }, [analysis, overlayVersion]);
 
   useEffect(() => {
     const captureFrame = (timestamp) => {
@@ -500,6 +573,8 @@ export default function App() {
 
         .video-shell {
           position: relative;
+          width: 100%;
+          aspect-ratio: 4 / 3;
           border-radius: 24px;
           overflow: hidden;
           background: #040b13;
@@ -518,16 +593,21 @@ export default function App() {
         }
 
         .webcam,
+        .video-shell video,
         .overlay-canvas {
+          position: absolute;
+          inset: 0;
           width: 100%;
-          aspect-ratio: 4 / 3;
+          height: 100%;
           display: block;
+        }
+
+        .webcam,
+        .video-shell video {
           object-fit: cover;
         }
 
         .overlay-canvas {
-          position: absolute;
-          inset: 0;
           pointer-events: none;
         }
 
@@ -706,23 +786,26 @@ export default function App() {
               </div>
             </div>
 
-            <div className={`video-shell video-shell--${borderState}`}>
+            <div ref={videoShellRef} className={`video-shell video-shell--${borderState}`}>
               <Webcam
                 ref={webcamRef}
                 audio={false}
                 className="webcam"
                 mirrored
                 screenshotFormat="image/jpeg"
-                screenshotQuality={0.7}
+                screenshotQuality={0.82}
                 forceScreenshotSourceSize
                 videoConstraints={VIDEO_CONSTRAINTS}
+                onUserMedia={() => setOverlayVersion((version) => version + 1)}
                 onUserMediaError={(error) => setCameraError(error.message)}
               />
               <canvas ref={canvasRef} className="overlay-canvas" />
             </div>
 
             <div className="video-caption">
-              <span>{analysis.is_looking_at_screen ? "Attention border: green" : "Attention border: red"}</span>
+              <span>
+                {analysis.is_looking_at_screen ? "Attention border: green" : "Attention border: red"}
+              </span>
               <span>Capture: ~{TARGET_FPS} FPS</span>
             </div>
           </section>
