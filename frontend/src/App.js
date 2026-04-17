@@ -90,6 +90,32 @@ function projectPoint(point, placement) {
   };
 }
 
+function getProjectedBounds(landmarks, placement) {
+  if (!landmarks?.length) {
+    return null;
+  }
+
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+
+  landmarks.forEach((point) => {
+    const projected = projectPoint(point, placement);
+    minX = Math.min(minX, projected.x);
+    minY = Math.min(minY, projected.y);
+    maxX = Math.max(maxX, projected.x);
+    maxY = Math.max(maxY, projected.y);
+  });
+
+  return {
+    x: minX,
+    y: minY,
+    width: maxX - minX,
+    height: maxY - minY,
+  };
+}
+
 function drawContours(ctx, landmarks, placement) {
   ctx.save();
   ctx.beginPath();
@@ -144,6 +170,25 @@ function drawContours(ctx, landmarks, placement) {
     ctx.arc(nose.x, nose.y, Math.max(3, placement.viewportWidth / 180), 0, Math.PI * 2);
     ctx.fill();
   }
+  ctx.restore();
+}
+
+function drawFaceBounds(ctx, landmarks, placement) {
+  const bounds = getProjectedBounds(landmarks, placement);
+  if (!bounds || bounds.width <= 0 || bounds.height <= 0) {
+    return;
+  }
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, placement.viewportWidth, placement.viewportHeight);
+  ctx.clip();
+  ctx.strokeStyle = "rgba(128, 242, 178, 0.98)";
+  ctx.lineWidth = Math.max(2, placement.viewportWidth / 260);
+  ctx.setLineDash([10, 8]);
+  ctx.shadowColor = "rgba(128, 242, 178, 0.25)";
+  ctx.shadowBlur = 14;
+  ctx.strokeRect(bounds.x, bounds.y, bounds.width, bounds.height);
   ctx.restore();
 }
 
@@ -218,6 +263,8 @@ export default function App() {
   const [socketMessage, setSocketMessage] = useState("Connecting to the analysis server...");
   const [cameraError, setCameraError] = useState("");
   const [overlayVersion, setOverlayVersion] = useState(0);
+  const [framesSent, setFramesSent] = useState(0);
+  const [framesReceived, setFramesReceived] = useState(0);
 
   const attentionScore = useMemo(
     () => getAttentionScore(analysis.yaw, analysis.pitch),
@@ -275,6 +322,7 @@ export default function App() {
 
         try {
           const payload = JSON.parse(event.data);
+          setFramesReceived((count) => count + 1);
           setAnalysis((previous) => ({
             ...previous,
             ...payload,
@@ -379,6 +427,7 @@ export default function App() {
       );
 
       if (analysis.overlay?.landmarks?.length) {
+        drawFaceBounds(context, analysis.overlay.landmarks, placement);
         drawContours(context, analysis.overlay.landmarks, placement);
       }
 
@@ -419,6 +468,7 @@ export default function App() {
             }),
           );
 
+          setFramesSent((count) => count + 1);
           lastSentAtRef.current = timestamp;
           lastTimestampRef.current = monotonicTimestamp;
           frameInFlightRef.current = true;
@@ -623,6 +673,35 @@ export default function App() {
           z-index: 2;
         }
 
+        .debug-hud {
+          position: absolute;
+          top: 14px;
+          left: 14px;
+          z-index: 3;
+          display: grid;
+          gap: 6px;
+          min-width: 180px;
+          padding: 12px 14px;
+          border-radius: 16px;
+          background: rgba(6, 17, 28, 0.74);
+          border: 1px solid rgba(255, 255, 255, 0.12);
+          backdrop-filter: blur(12px);
+          box-shadow: 0 14px 30px rgba(0, 0, 0, 0.22);
+          font-size: 0.82rem;
+        }
+
+        .debug-hud__row {
+          display: flex;
+          justify-content: space-between;
+          gap: 12px;
+          color: var(--muted);
+        }
+
+        .debug-hud__row strong {
+          color: var(--text);
+          font-weight: 600;
+        }
+
         .video-caption {
           display: flex;
           justify-content: space-between;
@@ -812,6 +891,24 @@ export default function App() {
                 onUserMediaError={(error) => setCameraError(error.message)}
               />
               <canvas ref={canvasRef} className="overlay-canvas" />
+              <div className="debug-hud">
+                <div className="debug-hud__row">
+                  <span>Status</span>
+                  <strong>{analysis.status}</strong>
+                </div>
+                <div className="debug-hud__row">
+                  <span>Landmarks</span>
+                  <strong>{analysis.overlay?.landmarks?.length ?? 0}</strong>
+                </div>
+                <div className="debug-hud__row">
+                  <span>Frames</span>
+                  <strong>{framesSent} / {framesReceived}</strong>
+                </div>
+                <div className="debug-hud__row">
+                  <span>Frame Id</span>
+                  <strong>{analysis.frame_id ?? "--"}</strong>
+                </div>
+              </div>
             </div>
 
             <div className="video-caption">
