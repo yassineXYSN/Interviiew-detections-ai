@@ -85,7 +85,7 @@ function getCoverPlacement(sourceWidth, sourceHeight, viewportWidth, viewportHei
 
 function projectPoint(point, placement) {
   return {
-    x: (1 - point.x) * placement.drawWidth + placement.offsetX,
+    x: point.x * placement.drawWidth + placement.offsetX,
     y: point.y * placement.drawHeight + placement.offsetY,
   };
 }

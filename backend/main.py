@@ -105,7 +105,8 @@ def calculate_head_pose(landmarks: list[Any]) -> tuple[float, float]:
     vertical_offset = vertical_ratio - frontal_nose_ratio
 
     yaw = math.degrees(math.atan2(horizontal_offset, inter_eye_distance / 2.0))
-    pitch = math.degrees(math.atan2(vertical_offset, 0.35))
+    # Negate pitch so positive values mean "looking up" in the UI/overlay.
+    pitch = -math.degrees(math.atan2(vertical_offset, 0.35))
     return yaw, pitch
 
 
