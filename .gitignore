@@ -5,3 +5,4 @@ backend/.pytest_cache/
 frontend/dist/
 frontend/node_modules/
 *.pyc
+venv/
