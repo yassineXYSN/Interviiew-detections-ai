@@ -21,7 +21,7 @@ RunningMode = mp.tasks.vision.RunningMode
 
 MODEL_PATH = Path(__file__).resolve().parent / "models" / "face_landmarker.task"
 MAX_PENDING_FRAMES = 30
-LOOKING_THRESHOLD_DEGREES = 15.0
+LOOKING_THRESHOLD_DEGREES = 5.5
 EMOTION_THRESHOLD = 0.20
 
 
@@ -66,61 +66,76 @@ def safe_blendshape_score(blendshapes: dict[str, float], name: str) -> float:
     return float(blendshapes.get(name, 0.0))
 
 
+def _avg(blendshapes: dict[str, float], *names: str) -> float:
+    return sum(safe_blendshape_score(blendshapes, n) for n in names) / len(names)
+
+
 def pick_dominant_emotion(blendshapes: dict[str, float]) -> str:
+    bs = blendshapes
     emotion_scores = {
-        "joy": (
-            safe_blendshape_score(blendshapes, "mouthSmileLeft")
-            + safe_blendshape_score(blendshapes, "mouthSmileRight")
-        )
-        / 2.0,
-        "surprise": (
-            safe_blendshape_score(blendshapes, "browInnerUp")
-            + safe_blendshape_score(blendshapes, "jawOpen")
-        )
-        / 2.0,
-        "stress/sadness": (
-            safe_blendshape_score(blendshapes, "browDownLeft")
-            + safe_blendshape_score(blendshapes, "browDownRight")
-        )
-        / 2.0,
+        # Upward mouth corners
+        "joy": _avg(bs, "mouthSmileLeft", "mouthSmileRight"),
+        # Inner brow rise + jaw drop
+        "surprise": _avg(bs, "browInnerUp", "jawOpen"),
+        # Brow furrow + nose wrinkle — distinguishes anger from sadness
+        "anger": _avg(bs, "browDownLeft", "browDownRight", "noseSneerLeft", "noseSneerRight"),
+        # Nose wrinkle + mouth corners down
+        "disgust": _avg(bs, "noseSneerLeft", "noseSneerRight", "mouthFrownLeft", "mouthFrownRight"),
+        # Wide eyes + inner brow up (no jaw drop → not surprise)
+        "fear": _avg(bs, "eyeWideLeft", "eyeWideRight", "browInnerUp"),
+        # Mouth corners down + inner brow rise
+        "sadness": _avg(bs, "mouthFrownLeft", "mouthFrownRight", "browInnerUp"),
+        # Inner brow rise + eye squint (brow up but eyes narrow)
+        "confusion": _avg(bs, "browInnerUp", "eyeSquintLeft", "eyeSquintRight"),
     }
     label, score = max(emotion_scores.items(), key=lambda item: item[1])
     return label if score >= EMOTION_THRESHOLD else "neutral"
 
 
+def _iris_gaze(iris: Any, outer: Any, inner: Any, top: Any, bottom: Any) -> tuple[float, float]:
+    eye_w = max(abs(inner.x - outer.x), 1e-6)
+    eye_h = max(abs(bottom.y - top.y), 1e-6)
+    h = (iris.x - min(outer.x, inner.x)) / eye_w - 0.5
+    v = (iris.y - min(top.y, bottom.y)) / eye_h - 0.5
+    return h, v
+
+
 def calculate_head_pose(landmarks: list[Any]) -> tuple[float, float]:
-    nose = landmarks[1]
-    chin = landmarks[152]
-    left_eye = landmarks[33]
-    right_eye = landmarks[263]
+    # Iris centres (indices 468 = left, 473 = right in the 478-landmark model)
+    left_iris = landmarks[468]
+    right_iris = landmarks[473]
 
-    eye_mid_x = (left_eye.x + right_eye.x) / 2.0
-    eye_mid_y = (left_eye.y + right_eye.y) / 2.0
-    inter_eye_distance = max(abs(right_eye.x - left_eye.x), 1e-6)
-    chin_distance = max(abs(chin.y - eye_mid_y), 1e-6)
+    # Eye bounding landmarks
+    left_outer, left_inner = landmarks[33], landmarks[133]
+    right_inner, right_outer = landmarks[362], landmarks[263]
+    left_top, left_bottom = landmarks[159], landmarks[145]
+    right_top, right_bottom = landmarks[386], landmarks[374]
 
-    horizontal_offset = nose.x - eye_mid_x
-    frontal_nose_ratio = 0.38
-    vertical_ratio = (nose.y - eye_mid_y) / chin_distance
-    vertical_offset = vertical_ratio - frontal_nose_ratio
+    lh, lv = _iris_gaze(left_iris, left_outer, left_inner, left_top, left_bottom)
+    rh, rv = _iris_gaze(right_iris, right_inner, right_outer, right_top, right_bottom)
 
-    yaw = math.degrees(math.atan2(horizontal_offset, inter_eye_distance / 2.0))
-    pitch = math.degrees(math.atan2(vertical_offset, 0.35))
+    # Average both eyes; scale gaze ratio [-0.5, 0.5] → degrees [-45, 45]
+    yaw = ((lh + rh) / 2.0) * 90.0
+    pitch = ((lv + rv) / 2.0) * 90.0
     return yaw, pitch
 
 
 def build_overlay(landmarks: list[Any], yaw: float, pitch: float) -> dict[str, Any]:
-    nose = landmarks[1]
-    yaw_offset = math.sin(math.radians(yaw)) * 0.18
-    pitch_offset = math.sin(math.radians(pitch)) * 0.18
+    left_iris = landmarks[468]
+    right_iris = landmarks[473]
+    mid_x = (left_iris.x + right_iris.x) / 2.0
+    mid_y = (left_iris.y + right_iris.y) / 2.0
+
+    yaw_offset = math.sin(math.radians(yaw)) * 0.12
+    pitch_offset = math.sin(math.radians(pitch)) * 0.08
 
     return {
         "landmarks": [make_point(point.x, point.y) for point in landmarks],
         "pose_line": {
-            "from": make_point(nose.x, nose.y),
+            "from": make_point(mid_x, mid_y),
             "to": make_point(
-                clamp(nose.x + yaw_offset, 0.0, 1.0),
-                clamp(nose.y - pitch_offset, 0.0, 1.0),
+                clamp(mid_x + yaw_offset, 0.0, 1.0),
+                clamp(mid_y - pitch_offset, 0.0, 1.0),
             ),
         },
     }
@@ -277,9 +292,14 @@ async def analyze_socket(websocket: WebSocket) -> None:
         return
 
     async def sender() -> None:
-        while True:
-            payload = await analyzer.get_payload()
-            await websocket.send_json(payload)
+        try:
+            while True:
+                payload = await analyzer.get_payload()
+                await websocket.send_json(payload)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
 
     sender_task = asyncio.create_task(sender())
 
@@ -307,7 +327,7 @@ async def analyze_socket(websocket: WebSocket) -> None:
         sender_task.cancel()
         try:
             await sender_task
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, Exception):
             pass
         analyzer.close()
         try:

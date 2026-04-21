@@ -84,7 +84,7 @@ function drawContours(ctx, landmarks, width, height) {
     ctx.beginPath();
     path.forEach((index, pathIndex) => {
       const point = landmarks[index];
-      const x = (1 - point.x) * width;
+      const x = point.x * width;
       const y = point.y * height;
       if (pathIndex === 0) {
         ctx.moveTo(x, y);
@@ -101,7 +101,7 @@ function drawContours(ctx, landmarks, width, height) {
       return;
     }
     ctx.beginPath();
-    ctx.arc((1 - point.x) * width, point.y * height, Math.max(1.2, width / 300), 0, Math.PI * 2);
+    ctx.arc(point.x * width, point.y * height, Math.max(1.2, width / 300), 0, Math.PI * 2);
     ctx.fill();
   });
   ctx.restore();
@@ -114,8 +114,8 @@ function drawPoseLine(ctx, poseLine, width, height) {
 
   ctx.save();
   ctx.beginPath();
-  ctx.moveTo((1 - poseLine.from.x) * width, poseLine.from.y * height);
-  ctx.lineTo((1 - poseLine.to.x) * width, poseLine.to.y * height);
+  ctx.moveTo(poseLine.from.x * width, poseLine.from.y * height);
+  ctx.lineTo(poseLine.to.x * width, poseLine.to.y * height);
   ctx.strokeStyle = "rgba(255, 122, 89, 0.98)";
   ctx.lineWidth = Math.max(2.5, width / 240);
   ctx.shadowColor = "rgba(255, 122, 89, 0.45)";
