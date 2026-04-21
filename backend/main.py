@@ -3,6 +3,7 @@ import base64
 import math
 import threading
 from collections import OrderedDict
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,9 @@ import mediapipe as mp
 import numpy as np
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+
+from audio_analyzer import AudioAnalyzer
+from model import get_audio_pipeline
 
 
 BaseOptions = mp.tasks.BaseOptions
@@ -25,7 +29,14 @@ LOOKING_THRESHOLD_DEGREES = 5.5
 EMOTION_THRESHOLD = 0.20
 
 
-app = FastAPI(title="Interview AI Facial Analysis")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    loop = asyncio.get_event_loop()
+    await loop.run_in_executor(None, get_audio_pipeline)
+    yield
+
+
+app = FastAPI(title="Interview AI Facial Analysis", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -277,6 +288,53 @@ async def root() -> dict[str, Any]:
         "model_path": str(MODEL_PATH),
         "model_ready": MODEL_PATH.exists(),
     }
+
+
+@app.websocket("/ws/audio")
+async def audio_socket(websocket: WebSocket) -> None:
+    await websocket.accept()
+    loop = asyncio.get_running_loop()
+    analyzer = AudioAnalyzer(loop)
+
+    async def sender() -> None:
+        try:
+            while True:
+                payload = await analyzer.get_payload()
+                await websocket.send_json(payload)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+
+    sender_task = asyncio.create_task(sender())
+
+    try:
+        while True:
+            data = await websocket.receive_bytes()
+            if len(data) <= 8:
+                continue
+            chunk_id = int.from_bytes(data[0:4], "little")
+            sample_rate = int.from_bytes(data[4:8], "little")
+            pcm = np.frombuffer(data[8:], dtype=np.float32).copy()
+            analyzer.submit_chunk(chunk_id, pcm, sample_rate)
+    except WebSocketDisconnect:
+        pass
+    except Exception as exc:
+        try:
+            await websocket.send_json({"chunk_id": None, "status": "error", "error": f"WebSocket error: {exc}"})
+        except Exception:
+            pass
+    finally:
+        sender_task.cancel()
+        try:
+            await sender_task
+        except (asyncio.CancelledError, Exception):
+            pass
+        analyzer.close()
+        try:
+            await websocket.close()
+        except Exception:
+            pass
 
 
 @app.websocket("/ws/analyze")

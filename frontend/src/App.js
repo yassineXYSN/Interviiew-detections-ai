@@ -4,11 +4,13 @@ import {
   Activity,
   AlertCircle,
   Gauge,
+  Mic,
   ScanFace,
   SmilePlus,
   Wifi,
   WifiOff,
 } from "lucide-react";
+import useAudioAnalyzer from "./useAudioAnalyzer.js";
 
 const WS_URL = "ws://localhost:8000/ws/analyze";
 const TARGET_FPS = 12;
@@ -165,6 +167,8 @@ export default function App() {
   const lastTimestampRef = useRef(0);
   const frameInFlightRef = useRef(false);
   const inFlightStartedAtRef = useRef(0);
+
+  const { audioEmotion, audioStatus, audioMessage } = useAudioAnalyzer();
 
   const [analysis, setAnalysis] = useState(EMPTY_ANALYSIS);
   const [connectionState, setConnectionState] = useState("connecting");
@@ -752,12 +756,17 @@ export default function App() {
               />
               <MetricCard icon={Activity} label="Yaw" value={formatAngle(analysis.yaw)} />
               <MetricCard icon={ScanFace} label="Pitch" value={formatAngle(analysis.pitch)} />
+              <MetricCard
+                icon={Mic}
+                label="Voice Emotion"
+                value={formatEmotion(audioEmotion)}
+              />
             </div>
 
-            {(cameraError || analysis.status === "error") && (
+            {(cameraError || analysis.status === "error" || audioStatus === "mic_error") && (
               <div className="notice">
                 <AlertCircle size={18} />
-                <p>{cameraError || socketMessage}</p>
+                <p>{cameraError || (audioStatus === "mic_error" ? audioMessage : socketMessage)}</p>
               </div>
             )}
           </aside>
