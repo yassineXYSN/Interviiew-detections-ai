@@ -2,7 +2,6 @@ import asyncio
 import base64
 import math
 import threading
-from collections import OrderedDict
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -206,6 +205,14 @@ def analyze_result(result: FaceLandmarkerResult, frame_id: int | None) -> dict[s
 
 
 class ConnectionAnalyzer:
+    """Per-connection face analyzer using VIDEO mode (synchronous, reliable).
+
+    LIVE_STREAM mode silently drops frames when MediaPipe's internal queue
+    backs up, causing intermittent 'no results' behaviour.  VIDEO mode with
+    detect_for_video is synchronous – every submitted frame produces a result.
+    We run detection in a thread-pool so the event loop stays responsive.
+    """
+
     def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
         if not MODEL_PATH.exists():
             raise FileNotFoundError(
@@ -214,19 +221,18 @@ class ConnectionAnalyzer:
             )
 
         self.loop = loop
-        self.queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=8)
-        self._pending_frames: OrderedDict[int, dict[str, Any]] = OrderedDict()
-        self._pending_lock = threading.Lock()
+        self.queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=16)
         self._last_timestamp = -1
+        self._detect_lock = threading.Lock()
 
         options = FaceLandmarkerOptions(
             base_options=BaseOptions(model_asset_path=str(MODEL_PATH)),
-            running_mode=RunningMode.LIVE_STREAM,
+            running_mode=RunningMode.VIDEO,
             num_faces=1,
             output_face_blendshapes=True,
-            result_callback=self._on_result,
         )
         self.landmarker = FaceLandmarker.create_from_options(options)
+        print("[analyzer] ConnectionAnalyzer ready (VIDEO mode)")
 
     def _push_payload(self, payload: dict[str, Any]) -> None:
         if self.queue.full():
@@ -243,36 +249,24 @@ class ConnectionAnalyzer:
         self._last_timestamp = normalized
         return normalized
 
-    def submit_frame(self, frame_id: int, timestamp_ms: int, rgb_frame: np.ndarray) -> None:
-        normalized_timestamp = self._normalize_timestamp(timestamp_ms)
-        with self._pending_lock:
-            self._pending_frames[normalized_timestamp] = {"frame_id": frame_id}
-            while len(self._pending_frames) > MAX_PENDING_FRAMES:
-                self._pending_frames.popitem(last=False)
-
-        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
-        self.landmarker.detect_async(mp_image, normalized_timestamp)
-
-    def _take_frame_meta(self, timestamp_ms: int) -> dict[str, Any] | None:
-        with self._pending_lock:
-            return self._pending_frames.pop(timestamp_ms, None)
-
-    def _on_result(
-        self,
-        result: FaceLandmarkerResult,
-        output_image: mp.Image,
-        timestamp_ms: int,
-    ) -> None:
-        del output_image
-        frame_meta = self._take_frame_meta(timestamp_ms) or {}
-        frame_id = frame_meta.get("frame_id")
-
+    def _detect_sync(self, frame_id: int, timestamp_ms: int, rgb_frame: np.ndarray) -> None:
+        """Run detection synchronously (called from thread pool)."""
         try:
+            mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
+
+            with self._detect_lock:
+                normalized_ts = self._normalize_timestamp(timestamp_ms)
+                result = self.landmarker.detect_for_video(mp_image, normalized_ts)
+
             payload = analyze_result(result, frame_id)
         except Exception as exc:
+            print(f"[analyzer] Detection error on frame {frame_id}: {exc}")
             payload = build_error_payload(frame_id, f"Analysis error: {exc}")
 
         self.loop.call_soon_threadsafe(self._push_payload, payload)
+
+    def submit_frame(self, frame_id: int, timestamp_ms: int, rgb_frame: np.ndarray) -> None:
+        self.loop.run_in_executor(None, self._detect_sync, frame_id, timestamp_ms, rgb_frame)
 
     async def get_payload(self) -> dict[str, Any]:
         return await self.queue.get()

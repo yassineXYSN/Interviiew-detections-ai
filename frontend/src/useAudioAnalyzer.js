@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AUDIO_WORKLET_CODE, AUDIO_WORKLET_NAME } from "./audioProcessor.js";
 
-const WS_AUDIO_URL = "ws://localhost:8000/ws/audio";
+const WS_AUDIO_URL = "ws://localhost:8002/ws/audio";
 const RECONNECT_DELAYS = [1000, 2000, 5000];
 
 export default function useAudioAnalyzer() {

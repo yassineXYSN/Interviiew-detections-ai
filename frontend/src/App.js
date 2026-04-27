@@ -12,10 +12,10 @@ import {
 } from "lucide-react";
 import useAudioAnalyzer from "./useAudioAnalyzer.js";
 
-const WS_URL = "ws://localhost:8000/ws/analyze";
+const WS_URL = "ws://localhost:8002/ws/analyze";
 const TARGET_FPS = 12;
 const FRAME_INTERVAL_MS = 1000 / TARGET_FPS;
-const SEND_TIMEOUT_MS = 250;
+const SEND_TIMEOUT_MS = 120;
 const RECONNECT_DELAYS = [1000, 2000, 5000];
 
 const VIDEO_CONSTRAINTS = {
