@@ -32,7 +32,7 @@ Each WebSocket message is a binary frame with the following layout:
 | Bytes | Field       | Type              |
 |-------|-------------|-------------------|
 | 0–3   | chunk_id    | uint32 little-endian |
-| 4–7   | sample_rate | uint32 little-endian (browser native, usually 48000) |
+| 4–7   | sample_rate | uint32 little-endian (browser native, usually 48002) |
 | 8…    | PCM samples | float32 little-endian (3 × sample_rate floats) |
 
 ## Response JSON (backend → frontend)
@@ -133,7 +133,7 @@ Custom React hook — owns the entire audio pipeline:
 **Internal flow:**
 1. Request mic via `getUserMedia({ audio: true })`
 2. Create `AudioContext`, register worklet from Blob URL, connect mic → worklet node
-3. Open WebSocket to `ws://localhost:8000/ws/audio` with `RECONNECT_DELAYS` (same as video)
+3. Open WebSocket to `ws://localhost:8002/ws/audio` with `RECONNECT_DELAYS` (same as video)
 4. On each buffer from worklet port: pack binary frame (chunk_id uint32 + sample_rate uint32 + float32 PCM), send over WebSocket
 5. `onmessage`: parse JSON, update `audioEmotion`
 6. Cleanup on unmount: close AudioContext, close WebSocket, clear timers
